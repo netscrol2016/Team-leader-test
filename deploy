@@ -8,13 +8,13 @@ declare -A ports=([gitlab]=2222 [backup]=2223)
 remote() {
   local name=$1 user=$2
   shift 2
-  ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=30 -o IdentitiesOnly=yes \
+  ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=150 -o IdentitiesOnly=yes \
     -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$state/known_hosts" \
     -p "${ports[$name]}" -i "$state/$name" "$user@10.0.2.2" "$@"
 }
 
 wait_for() {
-  local deadline=$((SECONDS + 1800))
+  local deadline=$((SECONDS + 7200))
   until "$@" 2>>"$state/wait.log"; do
     (( SECONDS < deadline )) || return 1
     sleep 5
@@ -42,6 +42,10 @@ CHECK
   fi
 }
 
+gitlab_ready() {
+  remote gitlab root curl -fsS -H "'Host: gitlab.test:8080'" http://127.0.0.1:8080/-/readiness
+}
+
 convert() {
   local name=$1 port=${ports[$1]}
   nixos-anywhere --store-paths "/etc/lab/$name/disko" "/etc/lab/$name/system" --target-host ubuntu@10.0.2.2 \
@@ -49,6 +53,7 @@ convert() {
     --build-on local --no-substitute-on-destination --copy-host-keys \
     --extra-files "$state/$name-files" --kexec /etc/lab/installer.tar.gz
   wait_for installed "$name"
+  if [[ $name == gitlab ]]; then wait_for gitlab_ready; fi
   local boot
   boot=$(remote "$name" root cat /proc/sys/kernel/random/boot_id)
   remote "$name" root systemd-run --on-active=3s systemctl reboot
@@ -85,7 +90,7 @@ case ${1:-} in
       sed 's/^/[10.0.2.2]:2223 /' > "$state/gitlab-files/etc/backup/known_hosts"
     chmod 644 "$state/gitlab-files/etc/backup/known_hosts"
     convert gitlab
-    wait_for remote gitlab root curl -fsS -H "'Host: gitlab.test:8080'" http://127.0.0.1:8080/-/readiness
+    wait_for gitlab_ready
     wait_for curl -fsS -o /dev/null -H 'Host: gitlab.test:8080' http://10.0.2.2:8080/users/sign_in
     ;;
   ssh)

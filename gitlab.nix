@@ -1,4 +1,4 @@
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 let
   keys = "/var/lib/gitlab-keys";
   inherit (config.services.gitlab) user group;
@@ -22,6 +22,8 @@ in {
       keepTime = 172800;
     };
   };
+
+  systemd.services.postgresql.serviceConfig.TimeoutSec = lib.mkForce 600;
 
   systemd.services.gitlab-keys = {
     requiredBy = [ "gitlab-config.service" ];
