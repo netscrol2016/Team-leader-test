@@ -9,6 +9,8 @@ test "$(id -u)" = 0
 grep -qx ID=nixos /etc/os-release
 test "$(findmnt -no FSTYPE /)" = ext4
 CHECK
+  ./lab ssh "$name" cat /root/.ssh/authorized_keys |
+    ./lab controller "cmp /root/lab/$name-files/root/.ssh/authorized_keys -"
 done
 
 ./lab ssh gitlab systemctl is-active gitlab-backup.timer
