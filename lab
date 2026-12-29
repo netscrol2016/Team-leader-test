@@ -5,12 +5,10 @@ cd "$(dirname "$0")"
 state=${LAB_DIR:-$HOME/.local/state/gitlab-lab}
 declare -A ports=([gitlab]=2222 [backup]=2223)
 
-remote() {
-  local name=$1 user=$2
-  shift 2
+controller() {
   ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=30 -o IdentitiesOnly=yes \
     -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$state/known_hosts" \
-    -p "${ports[$name]}" -i "$state/$name" "$user@127.0.0.1" "$@"
+    -p 2224 -i "$state/controller" root@127.0.0.1 "$@"
 }
 
 wait_for() {
@@ -29,7 +27,8 @@ boot() {
   qemu-system-x86_64 -name "$name" "${cpu[@]}" \
     -m "$2" -display none -daemonize -pidfile "$state/$name.pid" \
     -serial "file:$state/$name.log" -nic "$net,model=virtio-net-pci" \
-    -drive "file=$state/$name.qcow2,if=virtio,format=qcow2" \
+    -drive "file=$state/$name.qcow2,if=none,format=qcow2,id=os" \
+    -device "virtio-blk-pci,drive=os,serial=lab-$name" \
     -drive "file=$state/$name.iso,media=cdrom,readonly=on"
 }
 
@@ -43,22 +42,23 @@ create() {
   qemu-img create -f qcow2 -F qcow2 -b "$(realpath "$2")" "$state/$name.qcow2" 80G
 }
 
-prepare() {
-  local name=$1 target="$state/$1-files/root/.ssh"
-  wait_for remote "$name" ubuntu 'test -b /dev/vda && grep -qx ID=ubuntu /etc/os-release && sudo -n true'
-  mkdir -p "$target"
-  remote "$name" ubuntu sudo -n bash -s <collect-keys.sh | awk '!seen[$0]++' > "$target/authorized_keys"
-  ssh-keygen -lf "$target/authorized_keys"
-  grep -Fq "$(cut -d' ' -f2 "$state/$name.pub")" "$target/authorized_keys"
+start() {
+  local vm
+  vm=$(nix build --no-link --print-out-paths .#nixosConfigurations.controller.config.system.build.vm)
+  SHARED_DIR="$state/public" NIX_DISK_IMAGE="$state/controller.qcow2" \
+    "$vm/bin/run-controller-vm" -display none -serial "file:$state/controller.log" \
+    -monitor none -daemonize -pidfile "$state/controller.pid"
+  wait_for controller true
+  boot backup 4096
+  boot gitlab 8192
 }
 
-convert() {
-  local name=$1 port=${ports[$1]}
-  nixos-anywhere --flake ".#$name" --target-host ubuntu@127.0.0.1 \
-    -i "$state/$name" -p "$port" --post-kexec-ssh-port "$port" \
-    --build-on local --no-substitute-on-destination --copy-host-keys \
-    --extra-files "$state/$name-files" --kexec "$state/installer.tar.gz"
-  wait_for remote "$name" root 'id -u | grep -qx 0 && grep -qx ID=nixos /etc/os-release && findmnt -n -o FSTYPE / | grep -qx ext4'
+sync_project() {
+  controller 'mkdir -pm700 /root/lab /root/project'
+  tar -C "$state" -cf - gitlab gitlab.pub backup backup.pub |
+    controller 'tar --no-same-owner -C /root/lab -xf -'
+  tar -cf - collect-keys.sh deploy |
+    controller 'tar --no-same-owner -C /root/project -xf -'
 }
 
 case ${1:-} in
@@ -66,40 +66,21 @@ case ${1:-} in
     test -f "${2:?Ubuntu Noble amd64 qcow2}"
     mkdir -p "$(dirname "$state")"
     mkdir "$state"
+    mkdir "$state/public"
+    ssh-keygen -q -t ed25519 -N '' -f "$state/controller"
+    cp "$state/controller.pub" "$state/public/"
     create backup "$2"
     create gitlab "$2"
-    boot backup 4096
-    boot gitlab 8192
-    prepare backup
-    prepare gitlab
+    start
+    sync_project
+    controller /root/project/deploy prepare
     ;;
-  start)
-    boot backup 4096
-    boot gitlab 8192
+  start) start ;;
+  prepare|install)
+    sync_project
+    controller /root/project/deploy "$1"
     ;;
-  prepare) prepare backup; prepare gitlab ;;
-  install)
-    nix build --no-link .#nixosConfigurations.{backup,gitlab}.config.system.build.{toplevel,diskoScript}
-    curl -fL --retry 3 -o "$state/installer.tar.gz" \
-      https://github.com/nix-community/nixos-images/releases/download/nixos-26.05/nixos-kexec-installer-noninteractive-x86_64-linux.tar.gz
-    echo "6accdc47af6fe9e3c2f1b18035cdee87d58c87c05f130e2fe63134b4884216bc  $state/installer.tar.gz" | sha256sum -c -
-    prepare backup
-    prepare gitlab
-    mkdir -p "$state/backup-files/etc/backup-keys" "$state/gitlab-files/etc/backup"
-    ssh-keygen -q -t ed25519 -N '' -f "$state/gitlab-files/etc/backup/upload"
-    install -m644 "$state/gitlab-files/etc/backup/upload.pub" "$state/backup-files/etc/backup-keys/archive"
-    chmod 755 "$state/backup-files/etc"{,/backup-keys} "$state/gitlab-files/etc"{,/backup}
-    convert backup
-    remote backup root cat /etc/ssh/ssh_host_ed25519_key.pub |
-      sed 's/^/[10.0.2.2]:2223 /' > "$state/gitlab-files/etc/backup/known_hosts"
-    chmod 644 "$state/gitlab-files/etc/backup/known_hosts"
-    convert gitlab
-    wait_for curl -fsS -H 'Host: gitlab.test:8080' http://127.0.0.1:8080/-/readiness
-    ;;
-  ssh)
-    name=$2
-    shift 2
-    remote "$name" root "$@"
-    ;;
-  *) echo "usage: $0 up IMAGE | start | prepare | install | ssh HOST [COMMAND]" >&2; exit 2 ;;
+  controller) shift; controller "$@" ;;
+  ssh) controller "$(printf '%q ' /root/project/deploy "$@")" ;;
+  *) echo "usage: $0 up IMAGE | start | prepare | install | controller | ssh HOST [COMMAND]" >&2; exit 2 ;;
 esac

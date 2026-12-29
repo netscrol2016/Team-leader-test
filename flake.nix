@@ -20,11 +20,18 @@
           { networking.hostName = name; }
         ];
       };
+      targets = nixpkgs.lib.genAttrs [ "gitlab" "backup" ] machine;
     in {
-      nixosConfigurations = nixpkgs.lib.genAttrs [ "gitlab" "backup" ] machine;
+      nixosConfigurations = targets // {
+        controller = nixpkgs.lib.nixosSystem {
+          inherit system;
+          specialArgs = { inherit targets; };
+          modules = [ ./controller.nix ];
+        };
+      };
       devShells.${system}.default = pkgs.mkShellNoCC {
         packages = with pkgs; [
-          nixos-anywhere qemu cdrkit openssh git curl jq shellcheck
+          qemu cdrkit openssh git curl jq shellcheck
         ];
       };
     };
