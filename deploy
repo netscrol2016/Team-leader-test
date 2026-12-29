@@ -14,7 +14,7 @@ remote() {
 }
 
 wait_for() {
-  local deadline=$((SECONDS + 7200))
+  local deadline=$((SECONDS + 10800))
   until "$@" 2>>"$state/wait.log"; do
     (( SECONDS < deadline )) || return 1
     sleep 5
@@ -43,7 +43,7 @@ CHECK
 }
 
 gitlab_ready() {
-  remote gitlab root curl -fsS -H "'Host: gitlab.test:8080'" http://127.0.0.1:8080/-/readiness
+  remote gitlab root curl --max-time 120 -fsS -H "'Host: gitlab.test:8080'" http://127.0.0.1:8080/-/readiness
 }
 
 convert() {

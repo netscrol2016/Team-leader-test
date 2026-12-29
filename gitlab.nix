@@ -23,6 +23,7 @@ in {
     };
   };
 
+  systemd.services.gitlab-sidekiq.after = [ "gitlab.service" ];
   systemd.services.postgresql.serviceConfig.TimeoutSec = lib.mkForce 600;
 
   systemd.services.gitlab-keys = {
