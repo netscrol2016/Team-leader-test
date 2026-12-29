@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+state=${LAB_DIR:-$HOME/.local/state/gitlab-lab}
+declare -A ports=([gitlab]=2222 [backup]=2223)
+
+remote() {
+  local name=$1 user=$2
+  shift 2
+  ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=30 -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$state/known_hosts" \
+    -p "${ports[$name]}" -i "$state/$name" "$user@127.0.0.1" "$@"
+}
+
+wait_for() {
+  local deadline=$((SECONDS + 1800))
+  until "$@" 2>>"$state/wait.log"; do
+    (( SECONDS < deadline )) || return 1
+    sleep 5
+  done
+}
+
+boot() {
+  local name=$1 net="user,id=net,hostfwd=tcp:127.0.0.1:${ports[$1]}-:22"
+  if [[ $name == gitlab ]]; then net+=,hostfwd=tcp:127.0.0.1:8080-:8080; fi
+  local cpu=(-accel "tcg,thread=single" -cpu max -smp 1)
+  if [[ -w /dev/kvm ]]; then cpu=(-accel kvm -cpu host -smp 2); fi
+  qemu-system-x86_64 -name "$name" "${cpu[@]}" \
+    -m "$2" -display none -daemonize -pidfile "$state/$name.pid" \
+    -serial "file:$state/$name.log" -nic "$net,model=virtio-net-pci" \
+    -drive "file=$state/$name.qcow2,if=virtio,format=qcow2" \
+    -drive "file=$state/$name.iso,media=cdrom,readonly=on"
+}
+
+create() {
+  local name=$1
+  ssh-keygen -q -t ed25519 -N '' -f "$state/$name"
+  printf 'instance-id: %s\nlocal-hostname: %s\n' "$name" "$name" > "$state/meta-data"
+  printf '#cloud-config\nssh_authorized_keys:\n  - %s\n' "$(cat "$state/$name.pub")" > "$state/user-data"
+  genisoimage -quiet -output "$state/$name.iso" -volid cidata -joliet -rock \
+    "$state/meta-data" "$state/user-data"
+  qemu-img create -f qcow2 -F qcow2 -b "$(realpath "$2")" "$state/$name.qcow2" 80G
+}
+
+prepare() {
+  local name=$1 target="$state/$1-files/root/.ssh"
+  wait_for remote "$name" ubuntu 'test -b /dev/vda && grep -qx ID=ubuntu /etc/os-release && sudo -n true'
+  mkdir -p "$target"
+  remote "$name" ubuntu sudo -n bash -s <collect-keys.sh | awk '!seen[$0]++' > "$target/authorized_keys"
+  ssh-keygen -lf "$target/authorized_keys"
+  grep -Fq "$(cut -d' ' -f2 "$state/$name.pub")" "$target/authorized_keys"
+}
+
+convert() {
+  local name=$1 port=${ports[$1]}
+  nixos-anywhere --flake ".#$name" --target-host ubuntu@127.0.0.1 \
+    -i "$state/$name" -p "$port" --post-kexec-ssh-port "$port" \
+    --build-on local --no-substitute-on-destination --copy-host-keys \
+    --extra-files "$state/$name-files" --kexec "$state/installer.tar.gz"
+  wait_for remote "$name" root 'id -u | grep -qx 0 && grep -qx ID=nixos /etc/os-release && findmnt -n -o FSTYPE / | grep -qx ext4'
+}
+
+case ${1:-} in
+  up)
+    test -f "${2:?Ubuntu Noble amd64 qcow2}"
+    mkdir -p "$(dirname "$state")"
+    mkdir "$state"
+    create backup "$2"
+    create gitlab "$2"
+    boot backup 4096
+    boot gitlab 8192
+    prepare backup
+    prepare gitlab
+    ;;
+  start)
+    boot backup 4096
+    boot gitlab 8192
+    ;;
+  prepare) prepare backup; prepare gitlab ;;
+  install)
+    nix build --no-link .#nixosConfigurations.{backup,gitlab}.config.system.build.{toplevel,diskoScript}
+    curl -fL --retry 3 -o "$state/installer.tar.gz" \
+      https://github.com/nix-community/nixos-images/releases/download/nixos-26.05/nixos-kexec-installer-noninteractive-x86_64-linux.tar.gz
+    echo "6accdc47af6fe9e3c2f1b18035cdee87d58c87c05f130e2fe63134b4884216bc  $state/installer.tar.gz" | sha256sum -c -
+    prepare backup
+    prepare gitlab
+    mkdir -p "$state/backup-files/etc/backup-keys" "$state/gitlab-files/etc/backup"
+    ssh-keygen -q -t ed25519 -N '' -f "$state/gitlab-files/etc/backup/upload"
+    install -m644 "$state/gitlab-files/etc/backup/upload.pub" "$state/backup-files/etc/backup-keys/archive"
+    chmod 755 "$state/backup-files/etc"{,/backup-keys} "$state/gitlab-files/etc"{,/backup}
+    convert backup
+    remote backup root cat /etc/ssh/ssh_host_ed25519_key.pub |
+      sed 's/^/[10.0.2.2]:2223 /' > "$state/gitlab-files/etc/backup/known_hosts"
+    chmod 644 "$state/gitlab-files/etc/backup/known_hosts"
+    convert gitlab
+    wait_for curl -fsS -H 'Host: gitlab.test:8080' http://127.0.0.1:8080/-/readiness
+    ;;
+  ssh)
+    name=$2
+    shift 2
+    remote "$name" root "$@"
+    ;;
+  *) echo "usage: $0 up IMAGE | start | prepare | install | ssh HOST [COMMAND]" >&2; exit 2 ;;
+esac

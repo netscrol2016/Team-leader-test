@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+file=${1:?backup filename}
+[[ $file =~ ^[0-9]{8}T[0-9]{6}-([a-f0-9]{64})\.tar$ ]]
+hash=${BASH_REMATCH[1]}
+[[ ${2:-} == --replace-gitlab ]] || exit 2
+
+./lab ssh backup "cat /srv/backups/$file" |
+  ./lab ssh gitlab "umask 077; cat > /var/lib/$hash.tar"
+./lab ssh gitlab bash -se -- "$hash" <<'REMOTE'
+set -uo pipefail
+cd /var/lib
+printf '%s  %s.tar\n' "$1" "$1" | sha256sum -c -
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"; rm -f "$1.tar"' EXIT
+tar -xf "$1.tar" -C "$tmp" --no-same-owner
+archives=("$tmp"/*_gitlab_backup.tar)
+test "${#archives[@]}" = 1
+archive=$(basename "${archives[0]}")
+test -s "$tmp/$archive"
+for key in db secret otp primary deterministic salt jws root; do
+  test -s "$tmp/gitlab-keys/$key"
+done
+systemctl stop gitlab-backup.timer gitlab-backup.service gitlab.target gitlab-config.service
+install -o gitlab -g gitlab -m600 "$tmp/gitlab-keys/"* /var/lib/gitlab-keys/
+install -o gitlab -g gitlab -m600 "$tmp/$archive" /var/gitlab/state/backup/
+systemctl start gitlab-config.service gitaly.service gitlab-postgresql.service
+sudo -Hu gitlab gitlab-rake gitlab:backup:restore RAILS_ENV=production BACKUP="${archive%_gitlab_backup.tar}" force=yes
+systemctl start gitlab.target gitlab-backup.timer
+REMOTE

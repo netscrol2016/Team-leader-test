@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+test -z "$(git status --porcelain)"
+api=http://127.0.0.1:8080/api/v4
+url=http://127.0.0.1:8080/root/infrastructure.git
+host='Host: gitlab.test:8080'
+token=$(./lab ssh gitlab sudo -Hu gitlab gitlab-rails runner - <<'RUBY'
+user = User.find_by!(username: "root")
+token = user.personal_access_tokens.create!(name: "publish", scopes: ["api"], expires_at: Date.tomorrow)
+puts token.token
+RUBY
+)
+token=$(tail -n1 <<<"$token")
+[[ $token =~ ^glpat-[a-zA-Z0-9_-]+$ ]]
+
+request() {
+  printf 'PRIVATE-TOKEN: %s\n' "$token" | curl -fsS -H "$host" -H @- "$@"
+}
+
+trap 'request -X DELETE "$api/personal_access_tokens/self" >/dev/null' EXIT
+request -d name=infrastructure -d visibility=public "$api/projects" |
+  jq -e '.path_with_namespace == "root/infrastructure" and .visibility == "public"'
+
+auth=$(printf 'root:%s' "$token" | base64 -w0)
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+  git -c "http.extraHeader=$host" push "$url" HEAD:refs/heads/main
+GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c "http.extraHeader=$host" \
+  ls-remote "$url" refs/heads/main | grep -q "^$(git rev-parse HEAD)[[:space:]]"
