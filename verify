@@ -3,21 +3,27 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 for name in backup gitlab; do
-  ./lab ssh "$name" 'grep -qx ID=nixos /etc/os-release && id -u' | grep -qx 0
+  ./lab ssh "$name" bash -se -- "$name" <<'CHECK'
+test "$(hostname)" = "$1"
+test "$(id -u)" = 0
+grep -qx ID=nixos /etc/os-release
+test "$(findmnt -no FSTYPE /)" = ext4
+CHECK
 done
 
 ./lab ssh gitlab systemctl is-active gitlab-backup.timer
-previous=$(./lab ssh backup 'find /srv/backups -maxdepth 1 -name "*.tar" -printf "%f\n" | sort | tail -1')
+latest() {
+  ./lab ssh backup 'find /srv/backups -maxdepth 1 -name "*.tar.age" -printf "%f\n" | sort | tail -1'
+}
+
+previous=$(latest)
 ./lab ssh gitlab systemctl start gitlab-backup.service
-./lab ssh backup bash -se -- "${previous:-none}" <<'REMOTE'
-cd /srv/backups
-file=$(find . -maxdepth 1 -name '*.tar' -printf '%f\n' | sort | tail -1)
+file=$(latest)
 test -n "$file"
-test "$file" != "$1"
-hash=${file#*-}
-printf '%s  %s\n' "${hash%.tar}" "$file" | sha256sum -c -
-tar -tf "$file" | grep -E '^[0-9].*_gitlab_backup.tar$'
+test "$file" != "$previous"
+contents=$(./read-backup "$file" | tar --ignore-zeros -tf -)
+grep -Eq '^[0-9].*_gitlab_backup.tar$' <<<"$contents"
 for key in db secret otp jws primary deterministic salt root; do
-  tar -tf "$file" "gitlab-keys/$key"
+  grep -Fxq "gitlab-keys/$key" <<<"$contents"
 done
-REMOTE
+echo "$file"

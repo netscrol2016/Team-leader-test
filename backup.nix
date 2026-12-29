@@ -31,7 +31,7 @@ in {
     serviceConfig = {
       Type = "oneshot";
       User = "archive";
-      ExecStart = "${pkgs.findutils}/bin/find /srv/backups -type f -name *.tar -mtime +29 -delete";
+      ExecStart = "${pkgs.findutils}/bin/find /srv/backups -type f -name *.tar.age -mtime +29 -delete";
     };
   };
 }

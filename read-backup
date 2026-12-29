@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+file=${1:?backup filename}
+[[ $file =~ ^[0-9]{8}T[0-9]{6}-([a-f0-9]{64})\.tar\.age$ ]]
+hash=${BASH_REMATCH[1]}
+key=${LAB_DIR:-$HOME/.local/state/gitlab-lab}/recovery.agekey
+test -s "$key"
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+./lab ssh backup "cat /srv/backups/$file" >"$tmp"
+printf '%s  %s\n' "$hash" "$tmp" | sha256sum --check --status
+age -d -i "$key" "$tmp"

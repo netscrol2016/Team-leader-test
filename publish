@@ -12,7 +12,7 @@ puts token.token
 RUBY
 )
 token=$(tail -n1 <<<"$token")
-[[ $token =~ ^glpat-[a-zA-Z0-9_-]+$ ]]
+[[ $token == glpat-* && $token != *[[:space:]]* ]]
 
 request() {
   printf 'PRIVATE-TOKEN: %s\n' "$token" | curl -fsS -H "$host" -H @- "$@"
@@ -25,5 +25,12 @@ request -d name=infrastructure -d visibility=public "$api/projects" |
 auth=$(printf 'root:%s' "$token" | base64 -w0)
 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
   git -c "http.extraHeader=$host" push "$url" HEAD:refs/heads/main
+request -X DELETE "$api/personal_access_tokens/self" >/dev/null
+trap - EXIT
+unset token auth
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c "http.extraHeader=$host" \
-  ls-remote "$url" refs/heads/main | grep -q "^$(git rev-parse HEAD)[[:space:]]"
+  clone --branch main --quiet "$url" "$tmp/repo"
+test "$(git -C "$tmp/repo" rev-parse HEAD)" = "$(git rev-parse HEAD)"
+test -s "$tmp/repo/README.md"

@@ -48,7 +48,22 @@ convert() {
     -i "$state/$name" -p "$port" --post-kexec-ssh-port "$port" \
     --build-on local --no-substitute-on-destination --copy-host-keys \
     --extra-files "$state/$name-files" --kexec /etc/lab/installer.tar.gz
-  wait_for remote "$name" root 'id -u | grep -qx 0 && grep -qx ID=nixos /etc/os-release && findmnt -n -o FSTYPE / | grep -qx ext4'
+  wait_for installed "$name"
+  local boot
+  boot=$(remote "$name" root cat /proc/sys/kernel/random/boot_id)
+  remote "$name" root systemd-run --on-active=3s systemctl reboot
+  wait_for installed "$name" "$boot"
+}
+
+installed() {
+  local name=$1
+  remote "$name" root bash -se -- "$name" "${2:-initial}" <<'CHECK'
+test "$(id -u)" = 0
+test "$(hostname)" = "$1"
+grep -qx ID=nixos /etc/os-release
+test "$(findmnt -no FSTYPE /)" = ext4
+test "$(cat /proc/sys/kernel/random/boot_id)" != "$2"
+CHECK
 }
 
 case ${1:-} in
@@ -61,6 +76,7 @@ case ${1:-} in
       prepare "$name" check
     done
     mkdir -p "$state/backup-files/etc/backup-keys" "$state/gitlab-files/etc/backup"
+    install -m644 "$state/recipient" "$state/gitlab-files/etc/backup/recipient"
     ssh-keygen -q -t ed25519 -N '' -f "$state/gitlab-files/etc/backup/upload"
     install -m644 "$state/gitlab-files/etc/backup/upload.pub" "$state/backup-files/etc/backup-keys/archive"
     chmod 755 "$state/backup-files/etc"{,/backup-keys} "$state/gitlab-files/etc"{,/backup}
@@ -69,7 +85,8 @@ case ${1:-} in
       sed 's/^/[10.0.2.2]:2223 /' > "$state/gitlab-files/etc/backup/known_hosts"
     chmod 644 "$state/gitlab-files/etc/backup/known_hosts"
     convert gitlab
-    wait_for curl -fsS -H 'Host: gitlab.test:8080' http://10.0.2.2:8080/-/readiness
+    wait_for remote gitlab root curl -fsS -H "'Host: gitlab.test:8080'" http://127.0.0.1:8080/-/readiness
+    wait_for curl -fsS -o /dev/null -H 'Host: gitlab.test:8080' http://10.0.2.2:8080/users/sign_in
     ;;
   ssh)
     name=$2

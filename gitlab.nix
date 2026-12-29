@@ -64,7 +64,7 @@ in {
   networking.firewall.allowedTCPPorts = [ 8080 ];
 
   systemd.services.gitlab-backup = {
-    path = [ pkgs.gnutar pkgs.openssh pkgs.findutils pkgs.gnused ];
+    path = [ pkgs.age pkgs.gnutar pkgs.openssh pkgs.findutils pkgs.gnused ];
     serviceConfig.Type = "oneshot";
     serviceConfig.LoadCredential = "upload:/etc/backup/upload";
     postStart = ''
@@ -74,9 +74,9 @@ in {
       test -s "$latest"
       bundle=$(mktemp)
       trap 'rm -f "$bundle"' EXIT
-      tar -cf "$bundle" "$latest" -C /var/lib gitlab-keys
+      tar -cf - "$latest" -C /var/lib gitlab-keys | age -R /etc/backup/recipient > "$bundle"
       digest=$(sha256sum "$bundle" | cut -d' ' -f1)
-      ssh -i "$CREDENTIALS_DIRECTORY/upload" -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/backup/known_hosts -p 2223 archive@10.0.2.2 "$digest" < "$bundle"
+      ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$CREDENTIALS_DIRECTORY/upload" -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/backup/known_hosts -p 2223 archive@10.0.2.2 "$digest" < "$bundle"
     '';
   };
   systemd.timers.gitlab-backup.timerConfig.Persistent = true;

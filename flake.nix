@@ -31,7 +31,7 @@
       };
       devShells.${system}.default = pkgs.mkShellNoCC {
         packages = with pkgs; [
-          qemu cdrkit openssh git curl jq shellcheck
+          age qemu cdrkit openssh git curl jq shellcheck
         ];
       };
     };

@@ -2,19 +2,15 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 file=${1:?backup filename}
-[[ $file =~ ^[0-9]{8}T[0-9]{6}-([a-f0-9]{64})\.tar$ ]]
-hash=${BASH_REMATCH[1]}
 [[ ${2:-} == --replace-gitlab ]] || exit 2
-
-./lab ssh backup "cat /srv/backups/$file" |
-  ./lab ssh gitlab "umask 077; cat > /var/lib/$hash.tar"
-./lab ssh gitlab bash -se -- "$hash" <<'REMOTE'
+dir=$(./lab ssh gitlab mktemp -d /var/lib/restore.XXXXXXXX)
+[[ $dir =~ ^/var/lib/restore\.[a-zA-Z0-9]{8}$ ]]
+trap './lab ssh gitlab "rm -rf -- $dir"' EXIT
+./read-backup "$file" | ./lab ssh gitlab "cat >$dir/bundle.tar"
+./lab ssh gitlab bash -se -- "$dir" <<'REMOTE'
 set -uo pipefail
-cd /var/lib
-printf '%s  %s.tar\n' "$1" "$1" | sha256sum -c -
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"; rm -f "$1.tar"' EXIT
-tar -xf "$1.tar" -C "$tmp" --no-same-owner
+tmp=$1
+tar -xf "$tmp/bundle.tar" -C "$tmp" --no-same-owner
 archives=("$tmp"/*_gitlab_backup.tar)
 test "${#archives[@]}" = 1
 archive=$(basename "${archives[0]}")

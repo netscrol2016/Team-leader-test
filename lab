@@ -55,7 +55,7 @@ start() {
 
 sync_project() {
   controller 'mkdir -pm700 /root/lab /root/project'
-  tar -C "$state" -cf - gitlab gitlab.pub backup backup.pub |
+  tar -C "$state" -cf - gitlab gitlab.pub backup backup.pub recipient |
     controller 'tar --no-same-owner -C /root/lab -xf -'
   tar -cf - collect-keys.sh deploy |
     controller 'tar --no-same-owner -C /root/project -xf -'
@@ -64,11 +64,14 @@ sync_project() {
 case ${1:-} in
   up)
     test -f "${2:?Ubuntu Noble amd64 qcow2}"
+    qemu-img info --output=json "$2" | jq -e '.format == "qcow2" and (has("backing-filename") | not)' >/dev/null
     mkdir -p "$(dirname "$state")"
     mkdir "$state"
     mkdir "$state/public"
     ssh-keygen -q -t ed25519 -N '' -f "$state/controller"
     cp "$state/controller.pub" "$state/public/"
+    age-keygen -o "$state/recovery.agekey"
+    age-keygen -y "$state/recovery.agekey" > "$state/recipient"
     create backup "$2"
     create gitlab "$2"
     start
