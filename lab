@@ -62,6 +62,13 @@ sync_project() {
 }
 
 case ${1:-} in
+  test)
+    nix flake check --no-build
+    ./lab up "$2"
+    ./lab install
+    ./publish
+    ./verify
+    ;;
   up)
     test -f "${2:?Ubuntu Noble amd64 qcow2}"
     qemu-img info --output=json "$2" | jq -e '.format == "qcow2" and (has("backing-filename") | not)' >/dev/null
@@ -85,5 +92,5 @@ case ${1:-} in
     ;;
   controller) shift; controller "$@" ;;
   ssh) controller "$(printf '%q ' /root/project/deploy "$@")" ;;
-  *) echo "usage: $0 up IMAGE | start | prepare | install | controller | ssh HOST [COMMAND]" >&2; exit 2 ;;
+  *) echo "usage: $0 up IMAGE | test IMAGE | start | prepare | install | controller | ssh HOST [COMMAND]" >&2; exit 2 ;;
 esac

@@ -7,10 +7,6 @@ if [[ -n $(git status --porcelain) ]]; then
   echo "Commit changes before publishing the project." >&2
   exit 1
 fi
-exec nix --extra-experimental-features 'nix-command flakes' develop --command bash -euc '
-  nix flake check --no-build
-  ./lab up "$1"
-  ./lab install
-  ./publish
-  ./verify
-' bash "$image"
+export NIX_CONFIG="${NIX_CONFIG:-}
+extra-experimental-features = nix-command flakes"
+exec nix develop --command ./lab test "$image"
