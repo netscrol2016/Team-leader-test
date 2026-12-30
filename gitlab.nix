@@ -64,6 +64,7 @@ in {
       locations."/" = {
         proxyPass = "http://unix:/run/gitlab/gitlab-workhorse.socket";
         proxyWebsockets = true;
+        extraConfig = "proxy_read_timeout 300s;";
       };
     };
   };
