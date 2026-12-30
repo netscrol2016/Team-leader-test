@@ -1,9 +1,5 @@
-{ modulesPath, pkgs, targets, ... }:
+{ modulesPath, pkgs, targets, installer, ... }:
 let
-  installer = pkgs.fetchurl {
-    url = "https://github.com/nix-community/nixos-images/releases/download/nixos-26.05/nixos-kexec-installer-noninteractive-x86_64-linux.tar.gz";
-    sha256 = "6accdc47af6fe9e3c2f1b18035cdee87d58c87c05f130e2fe63134b4884216bc";
-  };
   targetFiles = name:
     let build = targets.${name}.config.system.build;
     in {

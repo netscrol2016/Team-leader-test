@@ -11,8 +11,13 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      machine = name: nixpkgs.lib.nixosSystem {
+      installer = pkgs.fetchurl {
+        url = "https://github.com/nix-community/nixos-images/releases/download/nixos-26.05/nixos-kexec-installer-noninteractive-x86_64-linux.tar.gz";
+        sha256 = "6accdc47af6fe9e3c2f1b18035cdee87d58c87c05f130e2fe63134b4884216bc";
+      };
+      machine = site: name: nixpkgs.lib.nixosSystem {
         inherit system;
+        specialArgs = { inherit site; };
         modules = [
           disko.nixosModules.disko
           ./common.nix
@@ -20,19 +25,43 @@
           { networking.hostName = name; }
         ];
       };
-      targets = nixpkgs.lib.genAttrs [ "gitlab" "backup" ] machine;
+      systems = site: nixpkgs.lib.genAttrs [ "gitlab" "backup" ] (machine site);
+      targets = systems {};
+      strictInstaller = pkgs.nixos-anywhere.overrideAttrs {
+        postPatch = ''
+          substituteInPlace src/nixos-anywhere.sh \
+            --replace-fail 'UserKnownHostsFile=/dev/null' 'UserKnownHostsFile=$PAIR_KNOWN_HOSTS' \
+            --replace-fail 'StrictHostKeyChecking=no' 'StrictHostKeyChecking=yes'
+        '';
+      };
     in {
       nixosConfigurations = targets // {
         controller = nixpkgs.lib.nixosSystem {
           inherit system;
-          specialArgs = { inherit targets; };
+          specialArgs = { inherit targets installer; };
           modules = [ ./controller.nix ];
         };
       };
-      devShells.${system}.default = pkgs.mkShellNoCC {
-        packages = with pkgs; [
-          age qemu cdrkit openssh git curl jq shellcheck
-        ];
+      lib.pair = site:
+        let
+          pair = systems site;
+          files = name:
+            let build = pair.${name}.config.system.build;
+            in [
+              { name = "${name}/system"; path = build.toplevel; }
+              { name = "${name}/disko"; path = build.diskoScript; }
+            ];
+        in pkgs.linkFarm "pair-install" (files "backup" ++ files "gitlab" ++ [
+          { name = "installer.tar.gz"; path = installer; }
+          { name = "nixos-anywhere"; path = "${strictInstaller}/bin/nixos-anywhere"; }
+        ]);
+      devShells.${system} = {
+        pair = pkgs.mkShellNoCC {
+          packages = with pkgs; [ age openssh git curl jq ];
+        };
+        default = pkgs.mkShellNoCC {
+          packages = with pkgs; [ age qemu cdrkit openssh git curl jq shellcheck ];
+        };
       };
     };
 }

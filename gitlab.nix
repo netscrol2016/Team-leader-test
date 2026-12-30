@@ -1,11 +1,14 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, site, ... }:
 let
+  host = site.gitlab.address or "gitlab.test";
+  backup = site.backup.address or "10.0.2.2";
+  port = if site ? backup then 22 else 2223;
   keys = "/var/lib/gitlab-keys";
   inherit (config.services.gitlab) user group;
 in {
   services.gitlab = {
     enable = true;
-    host = "gitlab.test";
+    inherit host;
     port = 8080;
     initialRootPasswordFile = "${keys}/root";
     secrets = {
@@ -56,7 +59,7 @@ in {
     enable = true;
     recommendedProxySettings = true;
     clientMaxBodySize = "0";
-    virtualHosts."gitlab.test" = {
+    virtualHosts.${host} = {
       listen = [ { addr = "0.0.0.0"; port = 8080; } ];
       locations."/" = {
         proxyPass = "http://unix:/run/gitlab/gitlab-workhorse.socket";
@@ -79,7 +82,7 @@ in {
       trap 'rm -f "$bundle"' EXIT
       tar -cf - "$latest" -C /var/lib gitlab-keys | age -R /etc/backup/recipient > "$bundle"
       digest=$(sha256sum "$bundle" | cut -d' ' -f1)
-      ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$CREDENTIALS_DIRECTORY/upload" -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/backup/known_hosts -p 2223 archive@10.0.2.2 "$digest" < "$bundle"
+      ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$CREDENTIALS_DIRECTORY/upload" -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/backup/known_hosts -p ${toString port} archive@${backup} "$digest" < "$bundle"
     '';
   };
   systemd.timers.gitlab-backup.timerConfig.Persistent = true;

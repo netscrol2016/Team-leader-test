@@ -2,9 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 test -z "$(git status --porcelain)"
-api=http://127.0.0.1:8080/api/v4
-url=http://127.0.0.1:8080/root/infrastructure.git
-host='Host: gitlab.test:8080'
+port=${PAIR_TUNNEL_PORT:-8080}
+api=http://127.0.0.1:$port/api/v4
+url=http://127.0.0.1:$port/root/infrastructure.git
+host="Host: ${PAIR_WEBHOST:-gitlab.test}:8080"
 token=$(./lab ssh gitlab sudo -Hu gitlab gitlab-rails runner - <<'RUBY'
 user = User.find_by!(username: "root")
 project = Project.find_by_full_path("root/infrastructure")

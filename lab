@@ -2,6 +2,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
+if [[ ${PAIR_MODE:-} == 1 && ${1:-} == ssh ]]; then exec ./pair "$@"; fi
 state=${LAB_DIR:-$HOME/.local/state/gitlab-lab}
 declare -A ports=([gitlab]=2222 [backup]=2223)
 

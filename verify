@@ -9,8 +9,12 @@ test "$(id -u)" = 0
 grep -qx ID=nixos /etc/os-release
 test "$(findmnt -no FSTYPE /)" = ext4
 CHECK
-  ./lab ssh "$name" cat /root/.ssh/authorized_keys |
-    ./lab controller "cmp /root/lab/$name-files/root/.ssh/authorized_keys -"
+  if [[ ${PAIR_MODE:-} == 1 ]]; then
+    ./lab ssh "$name" cat /root/.ssh/authorized_keys | cmp "$LAB_DIR/$name-files/root/.ssh/authorized_keys" -
+  else
+    ./lab ssh "$name" cat /root/.ssh/authorized_keys |
+      ./lab controller "cmp /root/lab/$name-files/root/.ssh/authorized_keys -"
+  fi
 done
 
 ./lab ssh gitlab systemctl is-active gitlab-backup.timer

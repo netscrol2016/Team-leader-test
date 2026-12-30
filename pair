@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export LAB_DIR=${PAIR_DIR:-$HOME/.local/state/gitlab-pair}
+export PAIR_MODE=1
+source ./deploy
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+ipv4() {
+  local n
+  [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+  for n in ${1//./ }; do
+    [[ $n == "$((10#$n))" ]] && (( n <= 255 )) || return 1
+  done
+}
+
+[[ $state == /* && $state != *[[:space:]]* ]] || fail "Use an absolute PAIR_DIR without spaces"
+state=$(realpath -m "$state")
+[[ $state != "$PWD" && $state != "$PWD/"* ]] || fail "Keep PAIR_DIR outside the repository"
+export PAIR_KNOWN_HOSTS="$state/known_hosts"
+trust=yes
+
+probe() {
+  local name=$1 ip=${addresses[$1]} user=${users[$1]}
+  echo "Checking $name ($user@$ip)"
+  remote "$name" "$user" sudo -n bash -se <<'VM' > "$state/$name.current"
+set -o pipefail
+trap 'echo "Preflight failed: $BASH_COMMAND" >&2' ERR
+grep -qx ID=ubuntu /etc/os-release
+test "$(uname -m)" = x86_64
+test "$(cat /proc/sys/kernel/kexec_load_disabled)" = 0
+ip -4 -o addr show scope global | grep -w dynamic >/dev/null
+test "$(ip -4 -o addr show scope global | wc -l)" = 1
+systemd-detect-virt --vm --quiet
+test "$(lsblk -rdn -o TYPE,RM | awk '$1 == "disk" && $2 == 0 {n++} END {print n+0}')" = 1
+root=$(findmnt -n -o SOURCE /)
+test "$(lsblk -rdn -o TYPE "$root")" = part
+disk=/dev/$(lsblk -rdn -o PKNAME "$root")
+test "$(lsblk -rdn -o TYPE "$disk")" = disk
+test "$(lsblk -rdn -o RM "$disk")" = 0
+efi=false
+if test -d /sys/firmware/efi; then
+  efi=true
+  for flag in /sys/firmware/efi/efivars/SecureBoot-*; do
+    if test -e "$flag"; then test "$(od -An -j4 -N1 -tu1 "$flag" | tr -d ' ')" = 0; fi
+  done
+fi
+echo "$disk $efi $(lsblk -brdn -o SIZE "$disk")"
+cat /etc/machine-id
+cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
+lsblk -rdn -o SERIAL "$disk"
+VM
+  local disk efi bytes
+  read -r disk efi bytes < "$state/$name.current"
+  [[ $disk =~ ^/dev/([vhs]d[a-z]|xvd[a-z]|nvme[0-9]+n[0-9]+)$ ]] || fail "Unsupported disk: $disk"
+  [[ $efi == true || $efi == false ]] || fail "Invalid firmware"
+  echo "$name: $disk, $((bytes / 1024 / 1024 / 1024)) GiB, UEFI=$efi"
+  if [[ $2 == check ]]; then
+    cmp "$state/$name.facts" "$state/$name.current"
+  else
+    mv "$state/$name.current" "$state/$name.facts"
+  fi
+  collect "$name" "$2"
+  awk -v key="$(cut -d' ' -f2 "$state/$name.pub")" '$2 == key {ok=1} END {exit !ok}' \
+    "$state/$name-files/root/.ssh/authorized_keys" || fail "Need an unrestricted login key on $name"
+}
+
+load_pair() {
+  local name
+  for name in gitlab backup; do
+    read -r addresses["$name"] ports["$name"] users["$name"] < "$state/$name.ssh"
+  done
+  webhost=${addresses[gitlab]}
+  artifacts="$state/build"
+  installer="$artifacts/nixos-anywhere"
+}
+
+prepare_pair() {
+  local name key lookup ip disk efi
+  addresses[gitlab]=${GITLAB_IP:?}
+  addresses[backup]=${BACKUP_IP:?}
+  local lan=${BACKUP_LAN_IP:-${addresses[backup]}}
+  for ip in "${addresses[@]}" "$lan"; do ipv4 "$ip" || fail "Invalid IPv4 address: $ip"; done
+  [[ ${addresses[gitlab]} != "${addresses[backup]}" ]] || fail "Identical hosts"
+  mkdir -p "$(dirname "$state")"
+  mkdir "$state" || fail "Choose an unused PAIR_DIR for a new preparation"
+  users[gitlab]=${GITLAB_USER:-ubuntu}
+  users[backup]=${BACKUP_USER:-ubuntu}
+  ports[gitlab]=${GITLAB_PORT:-22}
+  ports[backup]=${BACKUP_PORT:-22}
+  for name in backup gitlab; do
+    [[ ${users[$name]} =~ ^[a-z_][a-z0-9_-]*$ ]] || fail "Invalid SSH user"
+    [[ ${ports[$name]} =~ ^[1-9][0-9]{0,4}$ && ${ports[$name]} -lt 65536 ]] || fail "Invalid SSH port"
+    if [[ $name == gitlab ]]; then key=${GITLAB_KEY:?}; else key=${BACKUP_KEY:?}; fi
+    ln -s "$(realpath "$key")" "$state/$name"
+    ssh-keygen -y -P '' -f "$state/$name" > "$state/$name.pub"
+    ip=${addresses[$name]}
+    lookup=$ip
+    if [[ ${ports[$name]} != 22 ]]; then lookup="[$ip]:${ports[$name]}"; fi
+    ssh-keygen -F "$lookup" -f "$HOME/.ssh/known_hosts" >> "$state/known_hosts" || fail "Verify SSH host key for $lookup first"
+    echo "$ip ${ports[$name]} ${users[$name]}" > "$state/$name.ssh"
+    probe "$name" save
+    read -r disk efi _ < "$state/$name.facts"
+    if [[ $name == backup ]]; then ip=$lan; fi
+    jq -n --arg address "$ip" --arg device "$disk" --argjson efi "$efi" \
+      '{address:$address,device:$device,efi:$efi}' > "$state/$name.json"
+  done
+  for line in 2 3; do
+    [[ $(sed -n "${line}p" "$state/backup.facts") != "$(sed -n "${line}p" "$state/gitlab.facts")" ]] || fail "Duplicate machine ID or host key"
+  done
+  check_route
+  age-keygen -o "$state/recovery.agekey"
+  age-keygen -y "$state/recovery.agekey" > "$state/recipient"
+  setup_upload
+  jq -s '{backup:.[0],gitlab:.[1]}' "$state/backup.json" "$state/gitlab.json" > "$state/layout.json"
+  PAIR_LAYOUT=$(cat "$state/layout.json")
+  export PAIR_LAYOUT
+  nix build --impure --out-link "$state/build" --expr \
+    '(builtins.getFlake (toString ./.)).lib.pair (builtins.fromJSON (builtins.getEnv "PAIR_LAYOUT"))'
+  echo "Ready: $state/layout.json"
+}
+
+check_route() {
+  local lan key
+  lan=$(jq -er .address "$state/backup.json")
+  key=$(remote gitlab "${users[gitlab]}" ssh-keyscan -T 45 -t ed25519 "$lan" | awk '{print $2, $3}') ||
+    fail "GitLab cannot reach $lan:22"
+  [[ $key == "$(sed -n '3p' "$state/backup.facts")" ]] || fail "GitLab cannot verify backup at $lan:22"
+}
+
+publish_pair() {
+  local sock="$state/publish.sock"
+  export PAIR_WEBHOST=$webhost PAIR_TUNNEL_PORT=18080
+  export no_proxy=127.0.0.1 NO_PROXY=127.0.0.1
+  ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes \
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$PAIR_KNOWN_HOSTS" \
+    -p "${ports[gitlab]}" -i "$state/gitlab" -M -S "$sock" -fNT \
+    -L 127.0.0.1:18080:127.0.0.1:8080 "root@$webhost"
+  trap 'ssh -F /dev/null -S "$state/publish.sock" -O exit "root@$webhost"' EXIT
+  ./publish
+}
+
+if [[ ${1:-} == prepare ]]; then prepare_pair; exit; fi
+[[ -f $state/layout.json ]] || fail "Run ./pair prepare first"
+load_pair
+case ${1:-} in
+  install)
+    name=${2:-}
+    [[ $name == gitlab || $name == backup ]] || fail "Expected backup or gitlab"
+    [[ ${3:-} == --erase && ${4:-} == "${addresses[$name]}" ]] || fail "Expected --erase ${addresses[$name]}"
+    [[ -x $installer && -s $artifacts/installer.tar.gz ]] || fail "Missing installation files"
+    if [[ $name == backup ]]; then
+      probe gitlab check
+    else
+      installed backup
+      pin_backup "$(jq -er .address "$state/backup.json")"
+    fi
+    check_route
+    probe "$name" check
+    convert "$name"
+    if [[ $name == gitlab ]]; then wait_for gitlab_ready; fi
+    ;;
+  ssh)
+    [[ ${2:-} == gitlab || ${2:-} == backup ]] || fail "Expected backup or gitlab"
+    name=$2
+    shift 2
+    remote "$name" root "$@"
+    ;;
+  publish) publish_pair ;;
+  verify|restore|read-backup) exec "./$1" "${@:2}" ;;
+  *) fail "Usage: ./pair prepare | install HOST --erase IP | ssh HOST [COMMAND] | publish | verify | read-backup FILE | restore FILE --replace-gitlab" ;;
+esac
